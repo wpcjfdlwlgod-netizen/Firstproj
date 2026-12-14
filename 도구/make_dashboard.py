@@ -3,17 +3,18 @@
 사용법:
     python 도구/make_dashboard.py 2026-11-24 [--data 데이터/데이터]
 
-구현 범위: 1단계 (읽기·필수 열 검사), 2단계 (이상값 판정·집계·관리기준 이탈), 3단계 (docs/index.html).
+구현 범위: 1단계 (읽기·필수 열 검사), 2단계 (이상값 판정·집계·관리기준 이탈), 3단계 (docs/index.html, 렌더링은 dashboard_html.py).
 데이터/ 는 읽기 전용이다. 이 스크립트는 입력 파일을 절대 쓰지 않는다.
 """
 import argparse
-import html
-import math
 import sys
 from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import dashboard_html  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DATA = ROOT / "데이터" / "데이터"
@@ -240,228 +241,15 @@ def print_report(rep: dict) -> None:
 OUT = ROOT / "docs" / "index.html"
 
 
-def esc(v) -> str:
-    return html.escape("" if v is None or (isinstance(v, float) and pd.isna(v)) else str(v))
+def build_all(dfs: dict[str, pd.DataFrame], day: str) -> tuple[list, dict]:
+    """기준일까지의 모든 생산일 보고서. 페이지 안 날짜 선택·월간 추이에 쓴다."""
+    days = sorted(d for d in dfs["생산실적"]["일자"].unique() if d <= day)
+    return days, {d: build_report(dfs, d) for d in days}
 
 
-def _nice_step(span: float) -> float:
-    raw = span / 5
-    mag = 10 ** math.floor(math.log10(raw)) if raw > 0 else 1
-    for m in (1, 2, 2.5, 5, 10):
-        if raw <= m * mag:
-            return m * mag
-    return 10 * mag
-
-
-def bar_chart(title: str, rows: list, limit: float, limit_name: str, higher_is_bad: bool) -> str:
-    """가로 막대그래프 (인라인 SVG). rows = [(라인, 값 또는 None), ...]
-    막대는 0에서 시작, 기준선은 점선. 이탈은 색이 아니라 '⚠ 이탈' 글자로 표시한다."""
-    W, left, right, top, row_h, bar_h = 500, 84, 104, 34, 46, 22
-    plot_w = W - left - right
-    vals = [v for _, v in rows if v is not None]
-    vmax = max(vals + [limit]) * 1.1
-    step = _nice_step(vmax)
-    dmax = math.ceil(vmax / step) * step
-    H = top + row_h * len(rows) + 28
-    x = lambda v: left + plot_w * v / dmax
-    out = [f'<svg viewBox="0 0 {W} {H}" role="img" aria-label="{esc(title)}" class="chart">']
-    # 격자와 눈금
-    t = 0.0
-    while t <= dmax + 1e-9:
-        out.append(f'<line x1="{x(t):.1f}" x2="{x(t):.1f}" y1="{top - 6}" y2="{H - 24}" class="grid"/>'
-                   f'<text x="{x(t):.1f}" y="{H - 8}" class="tick" text-anchor="middle">{t:g}%</text>')
-        t += step
-    out.append(f'<line x1="{left}" x2="{left}" y1="{top - 6}" y2="{H - 24}" class="axis"/>')
-    labels = []
-    for i, (name, v) in enumerate(rows):
-        cy = top + row_h * i + row_h / 2
-        y = cy - bar_h / 2
-        bad = v is not None and (v > limit if higher_is_bad else v < limit)
-        out.append(f'<text x="{left - 10}" y="{cy + 5:.1f}" class="rowlabel" text-anchor="end">{esc(name)}</text>')
-        if v is None:
-            labels.append(f'<text x="{left + 8}" y="{cy + 5:.1f}" class="vlabel muted">데이터 없음</text>')
-            continue
-        w = max(x(v) - left, 0)
-        r = min(4, w)
-        x0, x1 = left, left + w
-        if w > 0:
-            out.append(f'<path class="bar" d="M{x0},{y:.1f} H{x1 - r:.1f} Q{x1:.1f},{y:.1f} {x1:.1f},{y + r:.1f} '
-                       f'V{y + bar_h - r:.1f} Q{x1:.1f},{y + bar_h:.1f} {x1 - r:.1f},{y + bar_h:.1f} H{x0} Z">'
-                       f'<title>{esc(name)} {v:.2f}% (기준 {limit_name} {limit:g}%){" — 이탈" if bad else ""}</title></path>')
-        flag = '<tspan class="flag"> ⚠ 이탈</tspan>' if bad else ""
-        labels.append(f'<text x="{x1 + 8:.1f}" y="{cy + 5:.1f}" class="vlabel">{v:.2f}%{flag}</text>')
-    # 기준선: 막대 위, 이름과 숫자를 끝에
-    lx = x(limit)
-    out.append(f'<line x1="{lx:.1f}" x2="{lx:.1f}" y1="{top - 10}" y2="{H - 24}" class="ref"/>'
-               f'<text x="{lx:.1f}" y="{top - 16}" class="reflabel" text-anchor="middle">{esc(limit_name)} {limit:g}%</text>')
-    out += labels  # 값 라벨은 기준선 위에 그려 가려지지 않게 한다
-    out.append("</svg>")
-    return "".join(out)
-
-
-CSS = """
-:root{color-scheme:light;--page:#f9f9f9;--surface:#fff;--ink:#191919;--ink2:#666;--grid:#e7e7e7;--axis:#c2c2c2;
---border:rgba(11,11,11,.10);--series:#257de0;--crit:#dc3c3d;--warn-bg:#fff6e0;--warn-line:#fbb315;--warn-ink:#6b4500}
-@media (prefers-color-scheme:dark){:root{color-scheme:dark;--page:#0b0b0b;--surface:#191919;--ink:#efefef;--ink2:#9c9c9c;
---grid:#303030;--axis:#474747;--border:rgba(255,255,255,.10);--series:#338ced;--warn-bg:#2e2510;--warn-ink:#fbd47a}}
-*{box-sizing:border-box}
-body{margin:0;background:var(--page);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI","Malgun Gothic",sans-serif}
-main{max-width:1100px;margin:0 auto;padding:28px 20px 48px}
-header h1{font-size:22px;margin:0 0 2px}
-header p{margin:0;color:var(--ink2);font-size:14px}
-section{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:18px 20px;margin-top:18px}
-h2{font-size:16px;margin:0 0 12px}
-h2 .count{color:var(--ink2);font-weight:normal}
-.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-top:18px}
-.card{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:16px 18px}
-.card .label{color:var(--ink2);font-size:13px}
-.card .value{font-size:32px;font-weight:600;margin-top:2px}
-.card .sub{color:var(--ink2);font-size:12.5px}
-.alert{margin-top:18px;background:var(--warn-bg);border:1px solid var(--warn-line);border-left:6px solid var(--warn-line);
-border-radius:10px;padding:14px 18px;color:var(--warn-ink)}
-.alert strong{font-size:16px}
-.alert a{color:inherit}
-table{width:100%;border-collapse:collapse;font-size:14px}
-th,td{padding:7px 10px;border-bottom:1px solid var(--grid);text-align:left;white-space:nowrap}
-th{color:var(--ink2);font-weight:600;font-size:13px}
-td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
-tr.total td{font-weight:600;border-top:2px solid var(--axis)}
-.badge{display:inline-block;font-size:12px;font-weight:600;border-radius:4px;padding:1px 6px;margin-left:6px;vertical-align:1px}
-.badge.crit{background:var(--crit);color:#fff}
-.badge.warn{background:var(--warn-line);color:#0b0b0b}
-.issues{background:var(--warn-bg);border-color:var(--warn-line);border-width:2px}
-.issues td,.issues th{border-color:rgba(160,110,0,.25)}
-.charts{display:grid;grid-template-columns:1fr 1fr;gap:18px}
-.charts section{margin-top:0}
-.chart{width:100%;height:auto;display:block}
-.chart .grid{stroke:var(--grid);stroke-width:1}
-.chart .axis{stroke:var(--axis);stroke-width:1}
-.chart .bar{fill:var(--series)}
-.chart .ref{stroke:var(--ink2);stroke-width:1.5;stroke-dasharray:6 4}
-.chart text{fill:var(--ink);font-size:13px}
-.chart .tick,.chart .reflabel,.chart .muted{fill:var(--ink2);font-size:12px;font-variant-numeric:tabular-nums}
-.chart .flag{fill:var(--crit);font-weight:600}
-.chart .vlabel,.chart .reflabel{paint-order:stroke;stroke:var(--surface);stroke-width:5px;stroke-linejoin:round}
-.note{color:var(--ink2);font-size:13px;margin:10px 0 0}
-.empty{color:var(--ink2);margin:0}
-@media (max-width:820px){.cards{grid-template-columns:repeat(2,1fr)}.charts{grid-template-columns:1fr}
-section{overflow-x:auto}}
-"""
-
-
-def render_html(rep: dict, std: pd.DataFrame) -> str:
-    day, t, tb, br, iss = rep["day"], rep["total"], rep["table"], rep["breaches"], rep["issues"]
-    std = std.set_index("라인")
-    p = lambda v: "-" if v is None or pd.isna(v) else f"{v:.2f}%"
-    tn = lambda v: f"{v:,.2f}"
-    excluded = t["제외로트"]
-
-    def card(label, value, sub):
-        return f'<div class="card"><div class="label">{label}</div><div class="value">{value}</div><div class="sub">{sub}</div></div>'
-
-    cards = "".join([
-        card("전체 생산량", f"{tn(t['생산량'])}<small style='font-size:16px'> 톤</small>", f"{t['로트수']}개 로트 · 계획 {tn(t['계획량'])}톤"),
-        card("달성률", p(t["달성률"]), "생산량 ÷ 계획량"),
-        card("합격률", p(t["합격률"]), f"검사 {t['검사로트']}로트 중 합격 {t['합격로트']} (검사일 기준)"),
-        card("불량률", p(t["불량률"]), f"불량 {tn(t['불량중량'])}톤 ÷ 생산량 (생산일 기준)"),
-    ])
-
-    alert = ""
-    if len(iss):
-        alert = (f'<div class="alert" role="alert"><strong>⚠ 데이터 확인 필요 {len(iss)}건</strong> — '
-                 f'합계에서 제외된 로트 {len(excluded)}건: {esc(", ".join(excluded)) or "없음"}. '
-                 f'<a href="#issues">아래 목록 보기</a></div>')
-
-    def cell_rate(v, lim, higher_is_bad):
-        bad = v is not None and not pd.isna(v) and (v > lim if higher_is_bad else v < lim)
-        badge = '<span class="badge crit">⚠ 이탈</span>' if bad else ""
-        return f'<td class="num">{p(v)}{badge}</td>'
-
-    trs = []
-    for _, r in tb.iterrows():
-        s = std.loc[r["라인"]]
-        trs.append(f"<tr><td>{esc(r['라인'])}</td><td class='num'>{r['로트수']}</td><td class='num'>{tn(r['계획량'])}</td>"
-                   f"<td class='num'>{tn(r['생산량'])}</td>{cell_rate(r['달성률'], s['목표달성률(%)'], False)}"
-                   f"<td class='num'>{r['검사로트']}</td>{cell_rate(r['합격률'], s['목표합격률(%)'], False)}"
-                   f"<td class='num'>{tn(r['불량중량'])}</td>{cell_rate(r['불량률'], s['불량률관리한계(%)'], True)}"
-                   f"<td class='num'>{r['비가동']:,}</td></tr>")
-    trs.append(f"<tr class='total'><td>전체</td><td class='num'>{t['로트수']}</td><td class='num'>{tn(t['계획량'])}</td>"
-               f"<td class='num'>{tn(t['생산량'])}</td><td class='num'>{p(t['달성률'])}</td><td class='num'>{t['검사로트']}</td>"
-               f"<td class='num'>{p(t['합격률'])}</td><td class='num'>{tn(t['불량중량'])}</td>"
-               f"<td class='num'>{p(t['불량률'])}</td><td class='num'>{t['비가동']:,}</td></tr>")
-    line_table = ("<table><thead><tr><th>라인</th><th class='num'>로트</th><th class='num'>계획량(톤)</th>"
-                  "<th class='num'>생산량(톤)</th><th class='num'>달성률</th><th class='num'>검사 로트</th>"
-                  "<th class='num'>합격률</th><th class='num'>불량(톤)</th><th class='num'>불량률</th>"
-                  "<th class='num'>비가동(분)</th></tr></thead><tbody>" + "".join(trs) + "</tbody></table>")
-
-    # 기준선은 라인별 기준이 같을 때 한 줄로 그린다. 다르면 추측하지 않고 멈춘다.
-    def one_limit(col):
-        vals = std[col].unique()
-        if len(vals) != 1:
-            raise DataError(f"관리기준 '{col}' 이 라인마다 달라 기준선 하나로 그릴 수 없습니다: {dict(std[col])}")
-        return float(vals[0])
-
-    rows_a = [(r["라인"], r["달성률"]) for _, r in tb.iterrows()]
-    rows_d = [(r["라인"], r["불량률"]) for _, r in tb.iterrows()]
-    chart_a = bar_chart("라인별 달성률", rows_a, one_limit("목표달성률(%)"), "목표", False)
-    chart_d = bar_chart("라인별 불량률", rows_d, one_limit("불량률관리한계(%)"), "관리한계", True)
-
-    if len(br):
-        br_rows = "".join(
-            f"<tr><td>{esc(r['구분'])}</td><td>{esc(r['라인'])}</td><td>{esc(r['로트번호'])}</td>"
-            f"<td>{esc(r['항목'])}<span class='badge crit'>⚠ 이탈</span></td><td class='num'>{esc(r['값'])}</td><td>{esc(r['기준'])}</td></tr>"
-            for _, r in br.iterrows())
-        br_html = ("<table><thead><tr><th>구분</th><th>라인</th><th>로트번호</th><th>항목</th><th class='num'>값</th>"
-                   "<th>기준</th></tr></thead><tbody>" + br_rows + "</tbody></table>")
-    else:
-        br_html = '<p class="empty">관리기준 이탈 없음</p>'
-
-    if len(iss):
-        iss_rows = "".join(
-            f"<tr><td><span class='badge warn'>데이터 확인 필요</span></td><td>{esc(r['파일'])}</td>"
-            f"<td class='num'>{esc(r['엑셀행'])}</td><td>{esc(r['로트번호'])}</td><td>{esc(r['라인'])}</td>"
-            f"<td>{esc(r['사유'])}</td><td>{esc(r['원래값'])}</td></tr>" for _, r in iss.iterrows())
-        iss_html = ("<table><thead><tr><th></th><th>파일</th><th class='num'>엑셀 행</th><th>로트번호</th><th>라인</th>"
-                    "<th>사유</th><th>원래 값</th></tr></thead><tbody>" + iss_rows + "</tbody></table>"
-                    "<p class='note'>원래 값을 고치지 않고 그대로 보여 줍니다. 이 로트들은 위의 카드·표·그래프 합계에서 제외했습니다 "
-                    "(검사결과·불량이력 포함).</p>")
-        iss_cls = "issues"
-    else:
-        iss_html, iss_cls = '<p class="empty">데이터 확인 필요 항목 없음</p>', ""
-
-    return f"""<!DOCTYPE html>
-<html lang="ko">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>열연 생산·품질 현황 {esc(day)}</title>
-<style>{CSS}</style>
-</head>
-<body>
-<main>
-<header>
-<h1>열연 생산·품질 현황</h1>
-<p>기준일 <strong>{esc(day)}</strong> · 열연 {len(tb)}개 라인 · 모든 수치는 '데이터 확인 필요' 로트를 제외한 값</p>
-</header>
-{alert}
-<div class="cards">{cards}</div>
-<section><h2>라인별 현황</h2>{line_table}
-<p class="note">합격률은 기준일에 검사한 로트, 불량은 기준일에 생산된 로트 기준입니다.</p></section>
-<div class="charts" style="margin-top:18px">
-<section><h2>라인별 달성률</h2>{chart_a}</section>
-<section><h2>라인별 불량률</h2>{chart_d}</section>
-</div>
-<section><h2>관리기준 이탈 <span class="count">{len(br)}건</span></h2>{br_html}</section>
-<section id="issues" class="{iss_cls}"><h2>⚠ 데이터 확인 필요 <span class="count">{len(iss)}건</span></h2>{iss_html}</section>
-</main>
-</body>
-</html>
-"""
-
-
-def write_html(rep: dict, dfs: dict[str, pd.DataFrame], out: Path = OUT) -> Path:
+def write_html(day: str, days: list, reps: dict, dfs: dict[str, pd.DataFrame], out: Path = OUT) -> Path:
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(render_html(rep, dfs["관리기준"]), encoding="utf-8")
+    out.write_text(dashboard_html.render_page(day, days, reps, dfs), encoding="utf-8")
     return out
 
 
@@ -505,14 +293,14 @@ def main(argv=None) -> int:
     if not (dfs["생산실적"]["일자"] == args.day).any():
         print(f"기준일 {args.day} 의 생산 기록이 없습니다.", file=sys.stderr)
         return 1
-    rep = build_report(dfs, args.day)
-    print_report(rep)
+    days, reps = build_all(dfs, args.day)
+    print_report(reps[args.day])
     try:
-        out = write_html(rep, dfs)
-    except DataError as e:
+        out = write_html(args.day, days, reps, dfs)
+    except dashboard_html.RenderError as e:
         print(f"데이터 오류: {e}", file=sys.stderr)
         return 1
-    print(f"\n생성: {out.relative_to(ROOT)}")
+    print(f"\n생성: {out.relative_to(ROOT)} ({days[0]} ~ {days[-1]}, {len(days)}일치, {out.stat().st_size / 1024:,.0f}KB)")
     return 0
 
 

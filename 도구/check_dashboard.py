@@ -4,9 +4,12 @@ HTML 에 찍힌 숫자를 파싱해서, 엑셀 원본을 openpyxl 로 따로 계
 make_dashboard.py 의 집계 코드(pandas)는 쓰지 않는다. HTML 을 만드는 데만 쓴다.
 
 사용법:
-    python 도구/check_dashboard.py docs/index.html 2026-11-24     # 파일 하나 검산
-    python 도구/check_dashboard.py --all                           # 데이터의 모든 생산일을 메모리에서 생성해 검산
+    python 도구/check_dashboard.py docs/index.html              # 페이지에 든 모든 날짜 + 처음 화면 검산
+    python 도구/check_dashboard.py docs/index.html 2026-11-24   # 그 날짜만
 """
+import html
+import json
+import re
 import argparse
 import sys
 from collections import Counter, defaultdict
@@ -213,34 +216,69 @@ def compare(exp, act, day):
     return errs
 
 
+def chart_errors(exp, charts, trend_tips):
+    """막대그래프 4종의 값 라벨과 월간 추이 툴팁 숫자를 기대값과 비교한다."""
+    errs = []
+    col = {"달성률": 3, "합격률": 5, "불량률": 7, "비가동": 8}
+    for m, i in col.items():
+        got = {ln: v.strip() for ln, v in re.findall(r'class="vlabel[^"]*" data-line="([^"]+)">([^<]+)', charts[m])}
+        for ln, ev in exp["rows"].items():
+            if ln == "전체":
+                continue
+            want = "데이터 없음" if ev[i] == "-" else (ev[i] + "분" if m == "비가동" else ev[i])
+            if got.get(ln) != want:
+                errs.append(f"막대그래프 {m} {ln}: 기대 {want} / HTML {got.get(ln)}")
+    t = exp["rows"]["전체"]
+    want = [f"생산 {t[2]}톤 · 달성률 {t[3]}", f"합격률 {t[5]} · 불량률 {t[7]}",
+            f"관리기준 이탈 {len(exp['breaches'])}건 · 데이터 확인 필요 {len(exp['issues'])}건"]
+    if len(trend_tips or []) != 2:
+        errs.append(f"추이 툴팁 개수: 기대 2 / HTML {len(trend_tips or [])}")
+    for i, tip in enumerate(trend_tips or []):
+        got = tip.split("\n")[1:4]
+        if got != want:
+            errs.append(f"추이 툴팁 {i + 1}: 기대 {want} / HTML {got}")
+    return errs
+
+
+def page_jobs(text, only_day=None):
+    """처음 화면(JS 없이 보이는 HTML)과, 날짜 선택용 JSON 조각을 날짜마다 검산 대상으로 만든다."""
+    m = re.search(r'<script type="application/json" id="dash-data">(.*?)</script>', text, re.S)
+    if not m:
+        raise SystemExit("페이지에 날짜별 데이터(dash-data)가 없습니다")
+    data = json.loads(m.group(1).replace("<\\/", "</"))
+    trend = {}  # 추이 그래프가 여러 개이므로 날짜마다 툴팁 목록
+    for d, t in re.findall(r'class="col" data-day="([^"]+)"[^>]*data-tip="([^"]*)"', text):
+        trend.setdefault(d, []).append(html.unescape(t))
+    jobs = [(f"{data['default']} (처음 화면)", data["default"], text, None, None)]
+    for d in data["order"]:
+        f = data["days"][d]
+        jobs.append((d, d, f["alert"] + f["cards"] + f["table"] + f["breaches"] + f["issues"], f["charts"], trend.get(d)))
+    if only_day:
+        jobs = [j for j in jobs if j[1] == only_day]
+    return jobs
+
+
 def main(argv=None):
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
-    ap.add_argument("html", nargs="?", type=Path)
+    ap.add_argument("html", type=Path)
     ap.add_argument("day", nargs="?")
-    ap.add_argument("--all", action="store_true", help="모든 생산일을 메모리에서 생성해 검산 (docs/ 는 건드리지 않음)")
     ap.add_argument("--data", type=Path, default=DATA)
     a = ap.parse_args(argv)
     P, Q, F, S = load(a.data)
-
-    if a.all:
-        sys.path.insert(0, str(Path(__file__).parent))
-        import make_dashboard as md
-        dfs = md.load_all(a.data)
-        days = sorted({r["일자"] for r in P})
-        jobs = [(d, md.render_html(md.build_report(dfs, d), dfs["관리기준"])) for d in days]
-    else:
-        if not (a.html and a.day):
-            ap.error("html 경로와 기준일을 주거나 --all 을 쓰세요")
-        jobs = [(a.day, a.html.read_text(encoding="utf-8"))]
+    jobs = page_jobs(a.html.read_text(encoding="utf-8"), a.day)
+    if not jobs:
+        raise SystemExit(f"페이지에 {a.day} 데이터가 없습니다")
 
     fail = 0
-    for day, text in jobs:
+    for name, day, text, charts, trend_tips in jobs:
         exp, act = expected(P, Q, F, S, day), actual(text)
         errs = compare(exp, act, day)
+        if charts is not None:
+            errs += chart_errors(exp, charts, trend_tips)
         t = exp["rows"]["전체"]
         status = "OK " if not errs else "FAIL"
-        print(f"{status} {day}  생산 {t[2]:>8}  달성 {t[3]:>7}  합격 {t[5]:>7}  불량률 {t[7]:>6}  "
+        print(f"{status} {name:22s} 생산 {t[2]:>8}  달성 {t[3]:>7}  합격 {t[5]:>7}  불량률 {t[7]:>6}  "
               f"이탈 {len(exp['breaches'])}  확인필요 {len(exp['issues'])}")
         for e in errs:
             print("     -", e)
