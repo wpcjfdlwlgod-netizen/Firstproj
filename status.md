@@ -10,7 +10,7 @@
 | 3. HTML 생성 | **완료** | `docs/index.html` 12KB, 외부 참조 0 |
 | 4. 검산 | **완료** | 24/24일 일치, 틀린 값 주입 시 FAIL 확인 |
 | 5. git 초기화와 첫 커밋 | **완료** | `.gitignore` 로 데이터/·*.xlsx 제외, 비밀값 점검 통과 |
-| 6. GitHub Pages 공개 | 진행 중 | 공개 저장소 `Firstproj` 생성·push. Pages 설정은 다음 |
+| 6. GitHub Pages 공개 | **완료** | https://wpcjfdlwlgod-netizen.github.io/Firstproj/ |
 
 ## 확인된 사실
 - 데이터 경로는 `데이터/데이터/*.xlsx` 다. 파일을 옮기지 않고 스크립트 기본 경로로 쓴다.
@@ -81,6 +81,17 @@
 - 비밀값 점검: `.env`·키 파일 없음. 올라갈 파일에서 AIza·sk-·ghp_·AWS 키·개인키·password·비밀번호·token 검색 → 실제 값 0건.
 - 저장소: 공개, 이름 `Firstproj`, 브랜치 `main`. 데이터/ 는 올라가지 않는다.
 
+## 6단계 GitHub Pages (2026-12-14)
+- 저장소: https://github.com/wpcjfdlwlgod-netizen/Firstproj (공개). Pages 는 main 브랜치의 /docs 폴더.
+- 빌드 `built` (커밋 7db6069). 공개 URL 은 HTTP 200 이고, 받은 파일은 커밋된 `docs/index.html` 과 바이트 단위로 같다.
+- 공개 URL 에서 받은 HTML 로 `check_dashboard.py` 검산 → 일치.
+- 커밋 작성자 이메일은 GitHub 계정 `wpcjfdlwlgod-netizen` 에 연결되어 있다.
+- 로컬 파일은 CRLF, 저장소는 LF 다 (`core.autocrlf=true`). 내용 차이는 아니다.
+
+## 대시보드 갱신 방법
+1. `python 도구/make_dashboard.py YYYY-MM-DD`
+2. `python 도구/check_dashboard.py docs/index.html YYYY-MM-DD` → OK 확인
+3. `git add docs/index.html && git commit && git push` → 1~2분 뒤 Pages 반영
+
 ## 다음 할 일
-1. GitHub Pages 설정 (main 브랜치 /docs 폴더) 확인받기
-2. 공개 URL 에서 화면 확인
+- 없음 (plan 6단계 모두 완료)
