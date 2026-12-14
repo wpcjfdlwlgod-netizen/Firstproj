@@ -1,0 +1,24 @@
+# 원본 데이터: 저장소에 올리지 않는다 (공개되는 것은 docs/ 뿐)
+데이터/
+*.xlsx
+*.xls
+*.csv
+
+# 비밀값
+.env
+.env.*
+*.pem
+*.key
+secrets.*
+credentials*.json
+
+# 파이썬
+__pycache__/
+*.pyc
+.venv/
+
+# 편집기·OS
+.vscode/
+.claude/settings.local.json
+Thumbs.db
+desktop.ini
